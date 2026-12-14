@@ -6,7 +6,9 @@ set(srcs
     src/esp_loader.c
     src/esp_targets.c
     src/stubs/esp_stub_bundled.c
-    src/stubs/esp_stub_esp8266.c
+    # ESP8266 is not a supported target for espbrew-node; its stub source is
+    # deliberately not compiled (see esp_stub_bundled.c — ESP8266_CHIP falls
+    # through to the NULL default).
     src/stubs/esp_stub_esp32.c
     src/stubs/esp_stub_esp32s2.c
     src/stubs/esp_stub_esp32c3.c

@@ -1,15 +1,28 @@
-name: Build all boards
+name: Build and test
 
-# Builds every espbrew-node board image in CI. Each board folder is a
-# self-contained ESP-IDF project with its target pinned in sdkconfig.defaults,
-# so the matrix is just the board list — there is no shared sdkconfig to
-# switch and no set-target step.
+# Two ordered jobs: `build` compiles every espbrew-node board image, then
+# `emu-tests` (needs: build) runs the esp-emu behaviour battery only once the
+# builds are green. Each board folder is a self-contained ESP-IDF project with
+# its target pinned in sdkconfig.defaults, so the matrix is just the board
+# list — there is no shared sdkconfig to switch and no set-target step.
 #
 # Boards:
 #   s31-coreboard  — ESP32-S31 coreboard (RGMII Ethernet + Wi-Fi provisioning)
 #   s31-korvo      — ESP32-S31 Korvo-1 (Wi-Fi + camera, no Ethernet)
 #   p4-unit-poe    — M5Stack Unit PoE-P4 (ESP32-P4, RMII + IP101GRI, no Wi-Fi)
 #   p4-function-ev — Espressif ESP32-P4 Function EV Board (RMII + IP101GRI, no Wi-Fi)
+#
+# The emu battery excludes p4-unit-poe: its boards ship ESP32-P4 rev v1.x
+# silicon and esp-emu's embedded P4 ROM (eco5, rev 3.x) refuses rev<3.0
+# images at startup. Re-add it once M5Stack ships rev>=3.0 silicon.
+#
+# NOT covered by the emu job: flashing an espbrew-target over the USB host
+# port — the emulator does not model the USB host path, so that stays
+# hardware-only.
+#
+# Emu job modelled on esp-emulator's own release-smoke.yml
+# (espressif/esp-emulator): install esp-emu from its GitHub releases, build
+# against ESP-IDF master.
 
 on:
   push:
@@ -17,11 +30,13 @@ on:
     paths:
       - "components/**"
       - "boards/**"
+      - "tests/**"
       - ".github/workflows/build-boards.yml"
   pull_request:
     paths:
       - "components/**"
       - "boards/**"
+      - "tests/**"
       - ".github/workflows/build-boards.yml"
   workflow_dispatch:
 
@@ -84,3 +99,56 @@ jobs:
           name: espbrew-node-${{ matrix.board }}
           path: dist/${{ matrix.board }}/
           if-no-files-found: error
+  # Runs only after the whole build matrix is green: the battery builds its
+  # own merged images via tests/emu/run_tests.sh, so `needs: build` is purely
+  # ordering — a tree that does not compile never burns emulator minutes.
+  emu-tests:
+    needs: build
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [s31-coreboard, p4-function-ev, s31-korvo]
+    steps:
+      - uses: actions/checkout@v5
+
+      - name: Cache ESP toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.espressif
+          key: esp-toolchain-${{ runner.os }}-${{ env.IDF_REF }}
+
+      - name: Install ESP-IDF
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$IDF_REF" https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          "$HOME/esp-idf/install.sh" esp32s31 esp32p4
+
+      - name: Install esp-emu
+        run: |
+          set -euo pipefail
+          curl -fsSL https://raw.githubusercontent.com/espressif/esp-emulator/main/install.sh \
+            | sh -s -- --bin-dir "$HOME/.local/bin"
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+          "$HOME/.local/bin/esp-emu" --version
+
+      - name: Run battery (${{ matrix.board }})
+        run: |
+          set -euo pipefail
+          tests/emu/run_tests.sh \
+            --board ${{ matrix.board }} \
+            --esp-emu "$HOME/.local/bin/esp-emu" \
+            --idf-path "$HOME/esp-idf" \
+            --out out \
+            --timeout 600 --boot-timeout 240
+
+      - name: Upload logs
+        uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: emu-tests-${{ matrix.board }}
+          path: |
+            out/**/emu.log
+            out/**/build.log
+          if-no-files-found: ignore
