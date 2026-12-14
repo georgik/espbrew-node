@@ -1,0 +1,30 @@
+# espbrew-node — ESP32-S31 COREBOARD node configuration.
+#
+# Self-contained defaults for this board: the target is pinned here, so
+# `idf.py -C boards/s31-coreboard build` needs no set-target step and there is
+# no shared sdkconfig to forget to switch.
+#
+# Hardware: ESP32-S31 coreboard — Gigabit Ethernet (RGMII + generic PHY),
+# 16 MB flash, 16 MB PSRAM, WS2812 status LED on GPIO60.
+
+CONFIG_IDF_TARGET="esp32s31"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
+
+CONFIG_SPIRAM=y
+CONFIG_SPIRAM_SPEED_250M=y
+
+# BLE provisioning is feature-gated (CONFIG_FEA_BLE_PROVISIONING); the BT host
+# is enabled here so the gate can be flipped without touching this file.
+CONFIG_BT_ENABLED=y
+
+CONFIG_ESP_PROTOCOMM_SUPPORT_SECURITY_VERSION_1=y
+CONFIG_SERIAL_FLASHER_PORT_USB_CDC_ACM=y
+
+# Transports: Ethernet (RGMII) primary, Wi-Fi fallback + SoftAP provisioning.
+CONFIG_FEA_TRANSPORT_ETH=y
+CONFIG_FEA_TRANSPORT_WIFI=y
+CONFIG_FEA_ETH_INTERFACE_RGMII=y

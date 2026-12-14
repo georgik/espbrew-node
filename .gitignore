@@ -1,0 +1,18 @@
+# ESP-IDF build output
+boards/*/build/
+
+# Generated config (regenerated from each board's sdkconfig.defaults)
+boards/*/sdkconfig
+boards/*/sdkconfig.old
+boards/*/dependencies.lock
+
+# Crash / core artifacts
+core
+core.*
+
+# Editor / OS noise
+*.swp
+*.tmp
+.DS_Store
+
+managed_components/

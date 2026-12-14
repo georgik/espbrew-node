@@ -1,0 +1,86 @@
+name: Build all boards
+
+# Builds every espbrew-node board image in CI. Each board folder is a
+# self-contained ESP-IDF project with its target pinned in sdkconfig.defaults,
+# so the matrix is just the board list — there is no shared sdkconfig to
+# switch and no set-target step.
+#
+# Boards:
+#   s31-coreboard  — ESP32-S31 coreboard (RGMII Ethernet + Wi-Fi provisioning)
+#   s31-korvo      — ESP32-S31 Korvo-1 (Wi-Fi + camera, no Ethernet)
+#   p4-unit-poe    — M5Stack Unit PoE-P4 (ESP32-P4, RMII + IP101GRI, no Wi-Fi)
+#   p4-function-ev — Espressif ESP32-P4 Function EV Board (RMII + IP101GRI, no Wi-Fi)
+
+on:
+  push:
+    branches: [ main ]
+    paths:
+      - "components/**"
+      - "boards/**"
+      - ".github/workflows/build-boards.yml"
+  pull_request:
+    paths:
+      - "components/**"
+      - "boards/**"
+      - ".github/workflows/build-boards.yml"
+  workflow_dispatch:
+
+env:
+  # esp32s31 + esp32p4 target support lives on esp-idf master (v6.3-dev).
+  # Pin to a tag or commit here once a release branch carries the targets.
+  IDF_REF: master
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        board: [s31-coreboard, s31-korvo, p4-unit-poe, p4-function-ev]
+    steps:
+      - uses: actions/checkout@v5
+
+      # The toolchain download (~/.espressif) is the slow part of a cold
+      # run; the IDF checkout itself is small (depth 1).
+      - name: Cache ESP toolchain
+        uses: actions/cache@v5
+        with:
+          path: ~/.espressif
+          key: esp-toolchain-${{ runner.os }}-${{ env.IDF_REF }}
+
+      - name: Install ESP-IDF
+        run: |
+          set -euo pipefail
+          git clone --depth 1 --branch "$IDF_REF" https://github.com/espressif/esp-idf.git "$HOME/esp-idf"
+          "$HOME/esp-idf/install.sh" esp32s31 esp32p4
+
+      - name: Build ${{ matrix.board }}
+        run: |
+          set -euo pipefail
+          . "$HOME/esp-idf/export.sh"
+          # SDKCONFIG is pinned inside the board dir so a generated sdkconfig
+          # can never shadow sdkconfig.defaults (kconfig policy is "use
+          # sdkconfig" when one exists).
+          idf.py -C boards/${{ matrix.board }} \
+            -DSDKCONFIG="$PWD/boards/${{ matrix.board }}/sdkconfig" \
+            -DSDKCONFIG_DEFAULTS="sdkconfig.defaults" \
+            build
+
+      - name: Collect images
+        run: |
+          set -euo pipefail
+          mkdir -p dist/${{ matrix.board }}
+          cp boards/${{ matrix.board }}/build/bootloader/bootloader.bin \
+             boards/${{ matrix.board }}/build/partition_table/partition-table.bin \
+             boards/${{ matrix.board }}/build/ota_data_initial.bin \
+             boards/${{ matrix.board }}/build/*.bin \
+             dist/${{ matrix.board }}/ 2>/dev/null || true
+          rm -f dist/${{ matrix.board }}/*_flashed.bin dist/${{ matrix.board }}/*_merged.bin 2>/dev/null || true
+          ls -la dist/${{ matrix.board }}/
+
+      - name: Upload ${{ matrix.board }} images
+        uses: actions/upload-artifact@v4
+        with:
+          name: espbrew-node-${{ matrix.board }}
+          path: dist/${{ matrix.board }}/
+          if-no-files-found: error

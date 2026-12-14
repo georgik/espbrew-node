@@ -1,0 +1,56 @@
+# espbrew-node — ESP32-P4 FUNCTION EV BOARD node configuration.
+#
+# Self-contained defaults for this board: the target is pinned here, so
+# `idf.py -C boards/p4-function-ev build` needs no set-target step and there is
+# no shared sdkconfig to forget to switch.
+#
+# Hardware: Espressif ESP32-P4-Function-EV-Board (v1.5.x) — ESP32-P4 (NO
+# Wi-Fi/BT on the P4; the board's ESP32-C6 module serves the board's own
+# multimedia use), 10/100 Ethernet with built-in IP101GRI PHY (RMII), 16 MB
+# flash, in-package PSRAM (16/32 MB OPI/HPI, auto-detected), USB 2.0 Type-A
+# host port wired to the HS OTG interface (dedicated UTMI PHY — no GPIO
+# mapping, usb_host_install() picks it up automatically), 5 V power LED only
+# (NOT addressable -> CONFIG_FEA_LED=n).
+#
+# RMII pins (schematic v1.5.2): MDC=31, MDIO=52, RMII_CLK=50 (50 MHz from the
+# PHY, EMAC_CLK_EXT_IN), TXEN=49, TXD0=34, TXD1=35, CRS_DV=28, RXD0=29,
+# RXD1=30 — exactly the ESP32-P4 EMAC defaults.  The board additionally wires
+# the PHY reset: PHY_RSTN=GPIO54 (active low, >=10 ms pulse).
+
+CONFIG_IDF_TARGET="esp32p4"
+
+# ESP32-P4 chip revision: Function EV boards ship rev v3.0 silicon (verified
+# on HW 2026-12-14).  The IDF default REV_MIN_301 demands v3.1-v3.99 and
+# esptool refuses the bootloader for a v3.0 chip, so pin the minimum to 3.0.
+CONFIG_ESP32P4_REV_MIN_300=y
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
+
+CONFIG_SPIRAM=y
+
+CONFIG_SERIAL_FLASHER_PORT_USB_CDC_ACM=y
+
+# Transports: Ethernet (RMII + IP101GRI) only — the ESP32-P4 has no Wi-Fi radio,
+# so the whole Wi-Fi/provisioning stack is compiled out.
+CONFIG_FEA_TRANSPORT_ETH=y
+CONFIG_FEA_TRANSPORT_WIFI=n
+CONFIG_FEA_ETH_INTERFACE_RMII=y
+# PHY reset wired on this board (GPIO54, active low); the other RMII pins keep
+# the ESP32-P4 EMAC defaults, which match the schematic (schematic v1.5.2).
+CONFIG_FEA_ETH_RMII_PHY_RST_GPIO=54
+
+# No addressable status LED on this board (5 V power LED only).
+CONFIG_FEA_LED=n
+CONFIG_FEA_CAMERA=n
+
+# --- espbrew device advertisement (see components/flasher_net/Kconfig.projbuild) ---
+CONFIG_ESPBREW_NODE_ID="p4-function-ev-node"
+CONFIG_ESPBREW_DEVICE_ID="esp32c3-0001"
+CONFIG_ESPBREW_DEVICE_PATH="/dev/ttyACM0"
+CONFIG_ESPBREW_DEVICE_CHIP="esp32c3"
+CONFIG_ESPBREW_DEVICE_BOARD="ESP32-C3"
+CONFIG_ESPBREW_DEVICE_VID="0x303a"
+CONFIG_ESPBREW_DEVICE_PID="0x1001"

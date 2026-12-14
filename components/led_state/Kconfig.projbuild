@@ -1,0 +1,12 @@
+config FEA_LED
+	bool "Onboard status LED (WS2812)"
+	default y
+	help
+	  Enable the onboard addressable (WS2812-type) status LED driven by the
+	  led_state component.
+
+	  The ESP32-S31 coreboard (GPIO60) and Korvo-1 (GPIO37) carry an
+	  addressable RGB pixel, so this defaults to y.  Boards whose status LED
+	  is NOT addressable — e.g. the M5Stack Unit PoE-P4 (NH-B2020RGBA discrete
+	  RGB LED) — set this to n; led_state then compiles to no-op stubs and the
+	  rest of the firmware is unaffected.

@@ -1,0 +1,49 @@
+# espbrew-node — M5STACK UNIT POE-P4 node configuration.
+#
+# Self-contained defaults for this board: the target is pinned here, so
+# `idf.py -C boards/p4-unit-poe build` needs no set-target step and there is
+# no shared sdkconfig to forget to switch.
+#
+# Hardware: M5Stack Unit PoE-P4 — ESP32-P4 (NO Wi-Fi/BT), PoE + 10/100 Ethernet
+# (built-in IP101GRI PHY, RMII), 16 MB flash, 32 MB PSRAM, USB Type-C host port,
+# discrete NH-B2020RGBA RGB LED (NOT addressable -> CONFIG_FEA_LED=n).
+
+CONFIG_IDF_TARGET="esp32p4"
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM=y
+
+# ESP32-P4 chip revision: the Unit PoE-P4 boards ship with rev v1.x silicon
+# (verified on HW 2026-12-14: chip reported v1.3).  Support for rev <3.0 and
+# >=3.0 is mutually exclusive in IDF ("huge hardware difference"), so select
+# the <3.0 branch with minimum rev v1.0 (range v1.0-v1.99).  Same setting as
+# the original repos/p4_c3_flasher project.
+CONFIG_ESP32P4_SELECTS_REV_LESS_V3=y
+CONFIG_ESP32P4_REV_MIN_100=y
+
+CONFIG_HTTPD_WS_SUPPORT=y
+CONFIG_HTTPD_WS_POST_HANDSHAKE_CB_SUPPORT=y
+
+CONFIG_SPIRAM=y
+
+CONFIG_SERIAL_FLASHER_PORT_USB_CDC_ACM=y
+
+# Transports: Ethernet (RMII + IP101GRI) only — the ESP32-P4 has no Wi-Fi radio,
+# so the whole Wi-Fi/provisioning stack is compiled out.
+CONFIG_FEA_TRANSPORT_ETH=y
+CONFIG_FEA_TRANSPORT_WIFI=n
+CONFIG_FEA_ETH_INTERFACE_RMII=y
+# RMII pin defaults are the ESP32-P4 EMAC defaults; verify against the Unit
+# PoE-P4 schematic and override here if they differ (wiki/p4-port-architecture.md).
+
+# No addressable status LED on this board (discrete NH-B2020RGBA RGB LED).
+CONFIG_FEA_LED=n
+CONFIG_FEA_CAMERA=n
+
+# --- espbrew device advertisement (see components/flasher_net/Kconfig.projbuild) ---
+CONFIG_ESPBREW_NODE_ID="unit-poe-p4-node"
+CONFIG_ESPBREW_DEVICE_ID="esp32c3-0001"
+CONFIG_ESPBREW_DEVICE_PATH="/dev/ttyACM0"
+CONFIG_ESPBREW_DEVICE_CHIP="esp32c3"
+CONFIG_ESPBREW_DEVICE_BOARD="ESP32-C3"
+CONFIG_ESPBREW_DEVICE_VID="0x303a"
+CONFIG_ESPBREW_DEVICE_PID="0x1001"
