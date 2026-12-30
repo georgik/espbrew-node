@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Build one espbrew-node board.  Usage: tools/build.sh <board>
-#   boards: s31-coreboard | s31-korvo | p4-unit-poe | p4-function-ev
+#   boards: s31-coreboard | s31-korvo | m5stack-unit-poe-p4 | p4-function-ev
 #
 # Each board folder is a self-contained ESP-IDF project with its target pinned
 # in sdkconfig.defaults — there is no shared sdkconfig to switch.  Source the
@@ -8,8 +8,8 @@
 set -euo pipefail
 BOARD="${1:-}"
 case "$BOARD" in
-    s31-coreboard|s31-korvo|p4-unit-poe|p4-function-ev) ;;
-    *) echo "usage: $0 <s31-coreboard|s31-korvo|p4-unit-poe|p4-function-ev>" >&2; exit 2 ;;
+    s31-coreboard|s31-korvo|m5stack-unit-poe-p4|p4-function-ev) ;;
+    *) echo "usage: $0 <s31-coreboard|s31-korvo|m5stack-unit-poe-p4|p4-function-ev>" >&2; exit 2 ;;
 esac
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 : "${IDF_PATH:?source the ESP-IDF export script first (export.sh)}"

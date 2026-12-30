@@ -20,7 +20,7 @@
 #                          [--merged PATH] [--timeout SECS] [--boot-timeout SECS]
 #                          [--out DIR] [--skip-build]
 #
-# p4-unit-poe is deliberately NOT in this battery: its boards ship ESP32-P4
+# m5stack-unit-poe-p4 is deliberately NOT in this battery: its boards ship ESP32-P4
 # rev v1.x silicon (images built with CONFIG_ESP32P4_SELECTS_REV_LESS_V3) and
 # esp-emu's embedded P4 ROM is the eco5 (rev 3.x) ROM, which refuses such
 # images at startup.  Re-add it once M5Stack ships rev>=3.0 silicon.
@@ -95,7 +95,7 @@ board_spec() {
 if [[ -z "$BOARDS" ]]; then BOARDS="s31-coreboard"; fi
 for b in $BOARDS; do
     board_spec "$b" >/dev/null || {
-        echo "error: unknown board '$b' (valid: s31-coreboard, p4-unit-poe, p4-function-ev, s31-korvo)" >&2
+        echo "error: unknown board '$b' (valid: s31-coreboard, m5stack-unit-poe-p4, p4-function-ev, s31-korvo)" >&2
         exit 2
     }
 done

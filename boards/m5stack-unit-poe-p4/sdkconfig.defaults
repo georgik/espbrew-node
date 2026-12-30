@@ -1,7 +1,7 @@
 # espbrew-node — M5STACK UNIT POE-P4 node configuration.
 #
 # Self-contained defaults for this board: the target is pinned here, so
-# `idf.py -C boards/p4-unit-poe build` needs no set-target step and there is
+# `idf.py -C boards/m5stack-unit-poe-p4 build` needs no set-target step and there is
 # no shared sdkconfig to forget to switch.
 #
 # Hardware: M5Stack Unit PoE-P4 — ESP32-P4 (NO Wi-Fi/BT), PoE + 10/100 Ethernet
