@@ -23,7 +23,7 @@ into its USB host port, and can self-update over the same API it serves.
 │   ├── s31-coreboard/           # ESP32-S31 coreboard — RGMII Ethernet + Wi-Fi
 │   ├── s31-korvo/               # ESP32-S31 Korvo-1 — Wi-Fi + camera, no Ethernet
 │   ├── m5stack-unit-poe-p4/     # M5Stack Unit PoE-P4 — ESP32-P4, RMII + IP101GRI, no Wi-Fi
-│   └── p4-function-ev/          # Espressif ESP32-P4 Function EV Board — RMII + IP101GRI, no Wi-Fi
+│   └── esp32-p4-function-ev-board/          # Espressif ESP32-P4 Function EV Board — RMII + IP101GRI, no Wi-Fi
 ├── tools/build.sh               # tools/build.sh <board>
 ├── tests/emu/run_tests.sh       # esp-emu behaviour battery (see Testing below)
 └── .github/workflows/           # CI: build matrix + esp-emu behaviour tests
@@ -40,7 +40,7 @@ Requires an ESP-IDF v6.3 toolchain (the `esp32s31` + `esp32p4` target support
 lives on esp-idf master / v6.3-dev). Source the IDF export script, then:
 
 ```bash
-tools/build.sh s31-coreboard     # or: s31-korvo, m5stack-unit-poe-p4, p4-function-ev
+tools/build.sh s31-coreboard     # or: s31-korvo, m5stack-unit-poe-p4, esp32-p4-function-ev-board
 ```
 
 which is equivalent to:
@@ -62,7 +62,7 @@ push and uploads the images as artifacts.
 | `s31-coreboard` | ESP32-S31 | RGMII Ethernet + Wi-Fi/SoftAP provisioning | no | WS2812 GPIO60 |
 | `s31-korvo` | ESP32-S31 | Wi-Fi/SoftAP provisioning only | SC101IOT DVP | WS2812 GPIO37 |
 | `m5stack-unit-poe-p4` | ESP32-P4 | RMII Ethernet (IP101GRI) + PoE; **no Wi-Fi** | no | discrete RGB (stubbed, `FEA_LED=n`) |
-| `p4-function-ev` | ESP32-P4 | RMII Ethernet (IP101GRI, PHY_RST=GPIO54); **no Wi-Fi** | no (MIPI CSI not wired to `camera_server`) | 5 V power LED only (stubbed, `FEA_LED=n`) |
+| `esp32-p4-function-ev-board` | ESP32-P4 | RMII Ethernet (IP101GRI, PHY_RST=GPIO54); **no Wi-Fi** | no (MIPI CSI not wired to `camera_server`) | 5 V power LED only (stubbed, `FEA_LED=n`) |
 
 Board divergence is selected by Kconfig feature gates in the shared components
 (`CONFIG_FEA_TRANSPORT_ETH`, `CONFIG_FEA_TRANSPORT_WIFI`, `CONFIG_FEA_CAMERA`,
@@ -180,7 +180,7 @@ tests/emu/run_tests.sh --board s31-coreboard --idf-path ~/projects/esp-idf
 # all three battery boards (korvo is UART-only: no Ethernet, provisioning
 # mode; m5stack-unit-poe-p4 is excluded — its rev v1.x P4 silicon is refused by
 # esp-emu's rev 3.x ROM, see tests/emu/run_tests.sh):
-tests/emu/run_tests.sh --boards s31-coreboard,p4-function-ev,s31-korvo \
+tests/emu/run_tests.sh --boards s31-coreboard,esp32-p4-function-ev-board,s31-korvo \
     --idf-path ~/projects/esp-idf
 ```
 

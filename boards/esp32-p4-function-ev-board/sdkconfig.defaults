@@ -1,7 +1,7 @@
 # espbrew-node — ESP32-P4 FUNCTION EV BOARD node configuration.
 #
 # Self-contained defaults for this board: the target is pinned here, so
-# `idf.py -C boards/p4-function-ev build` needs no set-target step and there is
+# `idf.py -C boards/esp32-p4-function-ev-board build` needs no set-target step and there is
 # no shared sdkconfig to forget to switch.
 #
 # Hardware: Espressif ESP32-P4-Function-EV-Board (v1.5.x) — ESP32-P4 (NO
@@ -47,7 +47,7 @@ CONFIG_FEA_LED=n
 CONFIG_FEA_CAMERA=n
 
 # --- espbrew device advertisement (see components/flasher_net/Kconfig.projbuild) ---
-CONFIG_ESPBREW_NODE_ID="p4-function-ev-node"
+CONFIG_ESPBREW_NODE_ID="esp32-p4-function-ev-board-node"
 CONFIG_ESPBREW_DEVICE_ID="esp32c3-0001"
 CONFIG_ESPBREW_DEVICE_PATH="/dev/ttyACM0"
 CONFIG_ESPBREW_DEVICE_CHIP="esp32c3"

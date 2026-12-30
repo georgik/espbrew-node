@@ -10,7 +10,7 @@ name: Build and test
 #   s31-coreboard  — ESP32-S31 coreboard (RGMII Ethernet + Wi-Fi provisioning)
 #   s31-korvo      — ESP32-S31 Korvo-1 (Wi-Fi + camera, no Ethernet)
 #   m5stack-unit-poe-p4    — M5Stack Unit PoE-P4 (ESP32-P4, RMII + IP101GRI, no Wi-Fi)
-#   p4-function-ev — Espressif ESP32-P4 Function EV Board (RMII + IP101GRI, no Wi-Fi)
+#   esp32-p4-function-ev-board — Espressif ESP32-P4 Function EV Board (RMII + IP101GRI, no Wi-Fi)
 #
 # The emu battery excludes m5stack-unit-poe-p4: its boards ship ESP32-P4 rev v1.x
 # silicon and esp-emu's embedded P4 ROM (eco5, rev 3.x) refuses rev<3.0
@@ -51,7 +51,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board: [s31-coreboard, s31-korvo, m5stack-unit-poe-p4, p4-function-ev]
+        board: [s31-coreboard, s31-korvo, m5stack-unit-poe-p4, esp32-p4-function-ev-board]
     steps:
       - uses: actions/checkout@v5
 
@@ -109,7 +109,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        board: [s31-coreboard, p4-function-ev, s31-korvo]
+        board: [s31-coreboard, esp32-p4-function-ev-board, s31-korvo]
     steps:
       - uses: actions/checkout@v5
 

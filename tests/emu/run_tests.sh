@@ -27,7 +27,7 @@
 #
 # Boards:
 #   s31-coreboard  ESP32-S31, RGMII Ethernet   — full battery over HTTP
-#   p4-function-ev ESP32-P4,  RMII Ethernet    — full battery over HTTP
+#   esp32-p4-function-ev-board ESP32-P4,  RMII Ethernet    — full battery over HTTP
 #   s31-korvo      ESP32-S31, no Ethernet      — UART-only (Wi-Fi provisioning
 #                   mode; the node has no IP to serve HTTP until provisioned)
 #
@@ -86,7 +86,7 @@ done
 board_spec() {
     case "$1" in
         s31-coreboard)  echo "esp32s31:eth" ;;
-        p4-function-ev) echo "esp32p4:eth" ;;
+        esp32-p4-function-ev-board) echo "esp32p4:eth" ;;
         s31-korvo)      echo "esp32s31:prov" ;;
         *) return 1 ;;
     esac
@@ -95,7 +95,7 @@ board_spec() {
 if [[ -z "$BOARDS" ]]; then BOARDS="s31-coreboard"; fi
 for b in $BOARDS; do
     board_spec "$b" >/dev/null || {
-        echo "error: unknown board '$b' (valid: s31-coreboard, m5stack-unit-poe-p4, p4-function-ev, s31-korvo)" >&2
+        echo "error: unknown board '$b' (valid: s31-coreboard, m5stack-unit-poe-p4, esp32-p4-function-ev-board, s31-korvo)" >&2
         exit 2
     }
 done
