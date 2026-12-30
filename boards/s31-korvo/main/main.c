@@ -185,11 +185,14 @@ static const char *err_str(esp_loader_error_t e)
  * can write all its parts while the target stays in download mode.  The single
  * end-of-session reset is done by flash_worker after the last partition.
  *
- * Returns ESP_LOADER_SUCCESS when the write loop completes.  esp_loader_flash_finish
- * may return TIMEOUT/INVALID_RESPONSE because the target may reboot into the
- * freshly written firmware and drop the USB link before the MD5 ack — that is
- * expected and is treated as success here (the image is on the target, it just
- * could not be verified over a link that is now gone).
+ * Returns ESP_LOADER_SUCCESS when the write loop completes AND the ROM's MD5
+ * readback matches the written image.  Returns ESP_LOADER_ERROR_INVALID_MD5
+ * when verification definitively fails (the ROM read back data that differs
+ * from the image) — the job must fail, never report success on a bad image.
+ * A finish error that is NOT a mismatch (TIMEOUT/INVALID_RESPONSE: the target
+ * link dropped / re-enumerated before the MD5 ack) is tolerated as success —
+ * the write loop completed with per-chunk ROM acks, so the image is on the
+ * target, it just could not be verified over a link that is now gone.
  */
 static esp_loader_error_t worker_flash(esp_loader_t *loader,
                                        const uint8_t *buf, size_t size,
@@ -292,17 +295,46 @@ static esp_loader_error_t worker_flash(esp_loader_t *loader,
         }
     }
 
-    /* The target may reboot into the new firmware here (only after the last
-     * partition, when the session resets it), so the finish/MD5 ack may be
-     * lost.  Treat a completed write loop as success regardless.  We
-     * deliberately do NOT reset the target here — a multi-partition flash must
-     * keep the target in download mode until every partition is written; the
-     * single end-of-session reset is done by flash_worker. */
-    esp_loader_error_t ferr = esp_loader_flash_finish(loader, &fcfg);
+    /* Verification: the ROM computes the MD5 of what is actually on flash and
+     * compares it against the MD5 of the bytes we wrote.  A MISMATCH is a
+     * definitive failure — the image on the target is not the image we sent —
+     * and must fail the job — reporting success here is the false-success
+     * trap.  We deliberately do NOT reset the target here — a multi-partition
+     * flash must keep the target in download mode until every partition is
+     * written; the single end-of-session reset is done by flash_worker. */
+    esp_loader_error_t ferr;
+#ifdef FW_DEBUG_FORCE_MD5_MISMATCH
+    /* TEST ONLY (build with -DFW_DEBUG_FORCE_MD5_MISMATCH): run the real ROM
+     * MD5 readback against a deliberately wrong digest so the honest-failure
+     * path can be exercised end-to-end on real HW.  Never ship this. */
+    {
+        const char wrong_md5[33] = "00000000000000000000000000000000";
+        ESP_LOGW(FW_TAG, "DEBUG force-md5-mismatch: verifying against wrong digest");
+        ferr = esp_loader_flash_verify_known_md5(loader, offset, (uint32_t)size,
+                                                 (const uint8_t *)wrong_md5);
+    }
+#else
+    ferr = esp_loader_flash_finish(loader, &fcfg);
+#endif
     if (ferr == ESP_LOADER_SUCCESS) {
         ESP_LOGI(FW_TAG, "flash verified (MD5 match)");
+    } else if (ferr == ESP_LOADER_ERROR_INVALID_MD5) {
+        ESP_LOGE(FW_TAG, "flash verification FAILED: MD5 mismatch — data on "
+                         "target differs from the uploaded image; job failed");
+        led_state_set(LED_STATE_ERROR);
+        ESP_LOGI(FW_TAG, "flash: wrote %" PRIu32 " B total (UNVERIFIED — do not trust)",
+                 (uint32_t)written);
+        /* Do NOT call flasher_net_flash_complete() — the job must surface as
+         * FAILED to the client, not complete. */
+        return ESP_LOADER_ERROR_INVALID_MD5;
     } else {
-        ESP_LOGW(FW_TAG, "flash_finish: %s (image still written)", err_str(ferr));
+        /* Write loop completed with per-chunk ROM acks; a non-mismatch finish
+         * error means the verification ack was lost (target link dropped /
+         * re-enumerated), not that the data is known-bad.  Tolerate — but say
+         * so loudly so an operator can diagnose. */
+        ESP_LOGW(FW_TAG, "flash_finish: %s — write completed, verification "
+                         "inconclusive (target link dropped?); treating as "
+                         "success — check target boot", err_str(ferr));
     }
 
     led_state_set(LED_STATE_IDLE);   /* status LED: green, waiting for another job */
@@ -488,9 +520,17 @@ static void flash_worker(void *arg)
                 device_identity_set_target_flash_size(loader._target_flash_size);
             }
         } else {
-            ESP_LOGE(FW_TAG, "flash failed: %s", err_str(err));
+            char msg[128];
+            if (err == ESP_LOADER_ERROR_INVALID_MD5) {
+                snprintf(msg, sizeof(msg),
+                         "flash verification failed: MD5 mismatch "
+                         "(target data != uploaded image)");
+            } else {
+                snprintf(msg, sizeof(msg), "flash failed: %s", err_str(err));
+            }
+            ESP_LOGE(FW_TAG, "flash failed: %s", msg);
             led_state_set(LED_STATE_ERROR);   /* error: pulsing red */
-            flasher_net_flash_set_state(0, "flash failed");
+            flasher_net_flash_set_state(0, msg);
             /* The target link is unreliable now (it dropped / re-enumerated
              * mid-flash).  Close the session so the client's retry — which
              * wakes ~2 s later, inside our end-of-session window — opens a

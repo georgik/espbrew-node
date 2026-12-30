@@ -1616,6 +1616,29 @@ static esp_err_t httpd_handler_devices_update(httpd_req_t *r)
     return ESP_OK;
 }
 
+/* MD5 of the staged firmware bytes, logged at upload time so an operator can
+ * compare what the node staged against the artifact on the bench host.
+ * MD5Init/Update/Final are esp-serial-flasher private API (md5_hash.h); the
+ * symbols are exported by the component. */
+void MD5Init(struct MD5Context *context);
+void MD5Update(struct MD5Context *context, unsigned char const *b, unsigned len);
+void MD5Final(unsigned char digest[16], struct MD5Context *context);
+
+static void upload_md5_hex(const uint8_t *data, size_t len, char out[33])
+{
+    static const char hx[] = "0123456789abcdef";
+    struct MD5Context ctx;
+    uint8_t digest[16];
+    MD5Init(&ctx);
+    MD5Update(&ctx, data, (unsigned)len);
+    MD5Final(digest, &ctx);
+    for (int i = 0; i < 16; i++) {
+        out[2 * i]     = hx[digest[i] >> 4];
+        out[2 * i + 1] = hx[digest[i] & 0xF];
+    }
+    out[32] = '\0';
+}
+
 /* Stage the multipart 'firmware' part of an upload request in PSRAM.
  *
  * Shared by POST /api/v1/flash/upload (target flashing) and
@@ -1697,8 +1720,8 @@ esp_err_t flasher_net_upload_stage(httpd_req_t *r, char *file_id_out,
     size_t hend_off = (size_t)(hend - body);
     size_t fw_size = end - hend_off;
 
-    free(body);
     if (fw_size == 0) {
+        free(body);
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -1708,6 +1731,7 @@ esp_err_t flasher_net_upload_stage(httpd_req_t *r, char *file_id_out,
     if (fw_size > clen || fw_size > esp_psram_get_size()) {
         ESP_LOGE(TAG, "upload: bogus fw_size=%u (clen=%u psram=%u)",
                  (unsigned)fw_size, (unsigned)clen, (unsigned)esp_psram_get_size());
+        free(body);
         return ESP_ERR_INVALID_SIZE;
     }
 
@@ -1716,15 +1740,29 @@ esp_err_t flasher_net_upload_stage(httpd_req_t *r, char *file_id_out,
              (unsigned)esp_get_free_heap_size(),
              (unsigned)esp_psram_get_size());
 
-    /* Stage the image in PSRAM. */
+    /* Stage the image in PSRAM.  NB: `body` MUST stay alive until the memcpy
+     * below — `hend` points into it.  Freeing it first let malloc(fw_size)
+     * hand back the same (or an overlapping) block, and the overlapping
+     * memcpy then corrupted the staged image: use-after-free, the root cause
+     * of the Arduino VoCat bootloader corruption (2026-12-30). */
     uint8_t *data = malloc(fw_size);
     if (data == NULL) {
         ESP_LOGE(TAG, "staging malloc(%u) FAILED: free_heap=%u free_psram=%u",
                  (unsigned)fw_size, (unsigned)esp_get_free_heap_size(),
                  (unsigned)heap_caps_get_free_size(MALLOC_CAP_SPIRAM));
+        free(body);
         return ESP_ERR_NO_MEM;
     }
     memcpy(data, hend, fw_size);
+    free(body);
+
+    /* Log what was staged, so the operator can compare it with the artifact
+     * on the bench host (forensics for the 2026-12-30 upload-corruption bug). */
+    {
+        char shex[33];
+        upload_md5_hex(data, fw_size, shex);
+        ESP_LOGI(TAG, "upload: staged md5=%s fw_size=%u", shex, (unsigned)fw_size);
+    }
 
     char file_id[JOB_ID_LEN];
     snprintf(file_id, sizeof(file_id), "%08x", (unsigned)(s_job_counter++));
