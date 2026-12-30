@@ -38,6 +38,7 @@
 #include "esp_heap_caps.h"  /* heap_caps_get_free_heap_size: free PSRAM specifically */
 #include "esp_rom_sys.h"   /* esp_rom_printf: raw UART, bypasses esp_log_set_vprintf */
 #include "nvs_flash.h"     /* NVS: stores Wi-Fi credentials used by network_provisioning */
+#include "nvs.h"           /* nvs_open/nvs_get/nvs_set: multi-network Wi-Fi profile store */
 #include "esp_timer.h"     /* esp_timer_get_time: wall-clock-ish timestamps for logs */
 #include "esp_system.h"    /* esp_restart(): POST /api/v1/node/restart */
 #include "flasher_net.h"   /* public cluster-API declarations */
@@ -87,6 +88,11 @@ static bool (*s_target_detect_hook)(void) = NULL;
  */
 #if defined(CONFIG_FEA_TRANSPORT_WIFI)
 static bool s_prov_running = false;
+/* Set by the console `wifi-scan` while it scans: pauses the STA_DISCONNECTED
+ * auto-reconnect loop so the driver leaves the "connecting" state (which
+ * refuses scans) when the stored AP is unreachable.  See
+ * flasher_net_console_wifi_scan(). */
+static volatile bool s_scan_pause_reconnect = false;
 #endif
 
 /*
@@ -382,6 +388,314 @@ static void eth_event_handler(void *arg, esp_event_base_t event_base,
 
 #if defined(CONFIG_FEA_TRANSPORT_WIFI)
 /*
+ * ═══ Multi-network Wi-Fi profiles (roaming) ═══════════════════════════════
+ *
+ * The ESP-IDF Wi-Fi driver holds exactly ONE station configuration (persisted
+ * in its own NVS store); there is no native preferred-networks list (confirmed
+ * via kapa.ai, 2026-12-30 — the official multi-network component
+ * espressif/esp_wifi_service is an ESP-ADF service stack, too heavy for this
+ * lean firmware).  So we keep a small profile store of our own:
+ *
+ *   - NVS namespace "wifi_profs", up to WIFI_PROF_MAX entries (ssid+password),
+ *     managed from the console (`wifi-add` / `wifi-list` / `wifi-select` /
+ *     `wifi-del`).
+ *   - Roaming policy: every STA_DISCONNECTED while unlinked (and not
+ *     provisioning) increments a failure counter; after
+ *     WIFI_PROF_ROTATE_AFTER consecutive failures the NEXT profile becomes the
+ *     driver config and the join is retried — so a node that roams between
+ *     locations (home <-> lab) finds a reachable AP without re-provisioning.
+ *     A successful join (GOT_IP) resets the counter and marks the matching
+ *     profile active.
+ *
+ * The driver's own config remains the source of truth for the CURRENT join:
+ * network_prov_mgr_is_wifi_provisioned(), the provisioning manager and
+ * `wifi-connect` are unaffected — the profile store is an add-on.
+ */
+#define WIFI_PROF_MAX           8
+#define WIFI_PROF_ROTATE_AFTER  3   /* consecutive failed joins before rotating */
+#define WIFI_PROF_NS            "wifi_profs"
+
+typedef struct {
+    char ssid[33];
+    char pass[64];
+} wifi_profile_t;
+
+static wifi_profile_t s_profiles[WIFI_PROF_MAX];
+static int s_prof_count = 0;
+static int s_prof_active = -1;   /* profile index matching the current driver config */
+static int s_prof_fails = 0;     /* consecutive failed join attempts */
+
+/* Copy the driver's current STA SSID into a safe NUL-terminated string.
+ * wifi_config_t.sta.ssid is a nonstring uint8_t[32] — strcmp() on it directly
+ * trips -Wstringop-overread, so copy exactly 32 bytes and terminate. */
+static bool wifi_driver_ssid(char out[static 33])
+{
+    wifi_config_t cfg = {0};
+    if (esp_wifi_get_config(WIFI_IF_STA, &cfg) != ESP_OK) {
+        out[0] = '\0';
+        return false;
+    }
+    memcpy(out, cfg.sta.ssid, sizeof(cfg.sta.ssid));
+    out[sizeof(cfg.sta.ssid)] = '\0';
+    return out[0] != '\0';
+}
+
+/* Persist the whole store (count + active + entries).  Best-effort: a failed
+ * NVS write is logged, the in-RAM store still works until reboot. */
+static void wifi_profiles_save(void)
+{
+    nvs_handle_t h;
+    esp_err_t ret = nvs_open(WIFI_PROF_NS, NVS_READWRITE, &h);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "wifi profiles: cannot open NVS (%s)", esp_err_to_name(ret));
+        return;
+    }
+    nvs_erase_all(h);
+    nvs_set_u8(h, "count", (uint8_t)s_prof_count);
+    nvs_set_i32(h, "active", (int32_t)s_prof_active);
+    for (int i = 0; i < s_prof_count; i++) {
+        char key[16];
+        snprintf(key, sizeof(key), "p%d_s", i);
+        nvs_set_str(h, key, s_profiles[i].ssid);
+        snprintf(key, sizeof(key), "p%d_p", i);
+        nvs_set_str(h, key, s_profiles[i].pass);
+    }
+    ret = nvs_commit(h);
+    nvs_close(h);
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "wifi profiles: NVS commit failed (%s)", esp_err_to_name(ret));
+    }
+}
+
+/* Load the store at Wi-Fi init.  Also marks the profile matching the driver's
+ * persisted config as active (so rotation continues from the current AP). */
+static void wifi_profiles_load(void)
+{
+    nvs_handle_t h;
+    esp_err_t ret = nvs_open(WIFI_PROF_NS, NVS_READONLY, &h);
+    if (ret == ESP_ERR_NVS_NOT_FOUND) {
+        return;   /* first boot: no profiles yet */
+    }
+    if (ret != ESP_OK) {
+        ESP_LOGW(TAG, "wifi profiles: cannot open NVS (%s)", esp_err_to_name(ret));
+        return;
+    }
+    uint8_t count = 0;
+    if (nvs_get_u8(h, "count", &count) == ESP_OK && count <= WIFI_PROF_MAX) {
+        s_prof_count = count;
+    }
+    int32_t active = -1;
+    if (nvs_get_i32(h, "active", &active) == ESP_OK) {
+        s_prof_active = active;
+    }
+    for (int i = 0; i < s_prof_count; i++) {
+        char key[16];
+        size_t len = sizeof(s_profiles[i].ssid);
+        snprintf(key, sizeof(key), "p%d_s", i);
+        if (nvs_get_str(h, key, s_profiles[i].ssid, &len) != ESP_OK) {
+            s_profiles[i].ssid[0] = '\0';
+        }
+        len = sizeof(s_profiles[i].pass);
+        snprintf(key, sizeof(key), "p%d_p", i);
+        if (nvs_get_str(h, key, s_profiles[i].pass, &len) != ESP_OK) {
+            s_profiles[i].pass[0] = '\0';
+        }
+    }
+    nvs_close(h);
+
+    /* Mark the profile matching the driver's current config as active. */
+    char drv_ssid[33];
+    if (wifi_driver_ssid(drv_ssid)) {
+        for (int i = 0; i < s_prof_count; i++) {
+            if (strcmp(s_profiles[i].ssid, drv_ssid) == 0) {
+                s_prof_active = i;
+                break;
+            }
+        }
+    }
+    ESP_LOGI(TAG, "wifi profiles: %d loaded (active=%d)", s_prof_count, s_prof_active);
+}
+
+/* Apply a profile as the driver config (persisted by the driver) and retry
+ * the join.  Called from the console `wifi-select` and by the rotation. */
+static esp_err_t wifi_profile_apply(int idx)
+{
+    if (idx < 0 || idx >= s_prof_count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    wifi_config_t cfg = {0};
+    strlcpy((char *)cfg.sta.ssid, s_profiles[idx].ssid, sizeof(cfg.sta.ssid));
+    strlcpy((char *)cfg.sta.password, s_profiles[idx].pass, sizeof(cfg.sta.password));
+    esp_err_t ret = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    s_prof_active = idx;
+    s_prof_fails = 0;
+    wifi_profiles_save();
+    xEventGroupClearBits(s_transport_group, TRANSPORT_STA_CONNECTED);
+    /* Drop any current association first: esp_wifi_connect() on a linked or
+     * mid-join STA returns ESP_ERR_WIFI_STATE / ESP_ERR_WIFI_CONN, and the
+     * point of `wifi-select` is to move to a DIFFERENT AP. */
+    esp_wifi_disconnect();
+    ret = esp_wifi_connect();
+    if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN) {
+        return ret;
+    }
+    return ESP_OK;
+}
+
+/* DISCONNECTED-handler hook: count the failed attempt, rotate to the next
+ * profile after WIFI_PROF_ROTATE_AFTER consecutive failures.  No-op with a
+ * single (or zero) profiles.  Runs in the event-loop task context — the same
+ * context that already calls esp_wifi_connect(). */
+static void wifi_profile_note_disconnect(void)
+{
+    if (s_prof_count <= 1) {
+        return;
+    }
+    s_prof_fails++;
+    if (s_prof_fails < WIFI_PROF_ROTATE_AFTER) {
+        return;
+    }
+    s_prof_fails = 0;
+    int next = (s_prof_active + 1) % s_prof_count;
+    if (s_prof_active < 0) {
+        next = 0;
+    }
+    ESP_LOGW(TAG, "wifi: AP unreachable after %d attempts; roaming to profile %d ('%s')",
+             WIFI_PROF_ROTATE_AFTER, next, s_profiles[next].ssid);
+    esp_err_t ret = wifi_profile_apply(next);
+    if (ret != ESP_OK) {
+        ESP_LOGE(TAG, "wifi: profile %d apply failed (%s)", next, esp_err_to_name(ret));
+    }
+}
+
+/* GOT_IP-handler hook: reset the failure counter, mark the matching profile
+ * active (if the joined SSID is one of the stored profiles). */
+static void wifi_profile_note_connected(void)
+{
+    s_prof_fails = 0;
+    char drv_ssid[33];
+    if (!wifi_driver_ssid(drv_ssid)) {
+        return;
+    }
+    for (int i = 0; i < s_prof_count; i++) {
+        if (strcmp(s_profiles[i].ssid, drv_ssid) == 0) {
+            if (s_prof_active != i) {
+                s_prof_active = i;
+                wifi_profiles_save();
+            }
+            break;
+        }
+    }
+}
+
+/* Console backend: profile management (see flasher_net.h). */
+
+esp_err_t flasher_net_console_wifi_profile_add(const char *ssid, const char *pass)
+{
+    if (ssid == NULL || ssid[0] == '\0' || strlen(ssid) >= sizeof(s_profiles[0].ssid)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    if (pass != NULL && strlen(pass) >= sizeof(s_profiles[0].pass)) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Dedupe by SSID: an existing entry is updated in place. */
+    for (int i = 0; i < s_prof_count; i++) {
+        if (strcmp(s_profiles[i].ssid, ssid) == 0) {
+            strlcpy(s_profiles[i].pass, pass ? pass : "", sizeof(s_profiles[i].pass));
+            wifi_profiles_save();
+            return ESP_OK;
+        }
+    }
+    if (s_prof_count >= WIFI_PROF_MAX) {
+        return ESP_ERR_NO_MEM;   /* store full: wifi-del an entry first */
+    }
+    strlcpy(s_profiles[s_prof_count].ssid, ssid, sizeof(s_profiles[s_prof_count].ssid));
+    strlcpy(s_profiles[s_prof_count].pass, pass ? pass : "", sizeof(s_profiles[s_prof_count].pass));
+    s_prof_count++;
+    wifi_profiles_save();
+    return ESP_OK;
+}
+
+esp_err_t flasher_net_console_wifi_profile_del(int idx)
+{
+    if (idx < 0 || idx >= s_prof_count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    for (int i = idx; i < s_prof_count - 1; i++) {
+        s_profiles[i] = s_profiles[i + 1];
+    }
+    s_prof_count--;
+    if (s_prof_active >= s_prof_count) {
+        s_prof_active = -1;
+    } else if (s_prof_active > idx) {
+        s_prof_active--;
+    } else if (s_prof_active == idx) {
+        s_prof_active = -1;
+    }
+    wifi_profiles_save();
+    return ESP_OK;
+}
+
+esp_err_t flasher_net_console_wifi_profile_select(int idx)
+{
+    if (idx < 0 || idx >= s_prof_count) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    return wifi_profile_apply(idx);
+}
+
+esp_err_t flasher_net_console_wifi_profiles_list(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+    /* Which SSID the driver currently holds (marked '*'). */
+    char drv_ssid[33];
+    bool have_cfg = wifi_driver_ssid(drv_ssid);
+
+    if (s_prof_count == 0) {
+        int n = snprintf(out, cap,
+                         "no profiles stored (wifi-add <ssid> [pass] to add one)\n");
+        return (n > 0 && (size_t)n < cap) ? ESP_OK : ESP_ERR_INVALID_SIZE;
+    }
+    size_t used = 0;
+    used += (size_t)snprintf(out + used, cap - used,
+                             "%3s %-33s %s\n", "#", "SSID", "STATE");
+    for (int i = 0; i < s_prof_count && used + 64 < cap; i++) {
+        const char *state = "";
+        if (have_cfg && strcmp(drv_ssid, s_profiles[i].ssid) == 0) {
+            state = "* current driver config";
+        } else if (i == s_prof_active) {
+            state = "(active)";
+        }
+        used += (size_t)snprintf(out + used, cap - used,
+                                 "%3d %-33s %s\n", i, s_profiles[i].ssid, state);
+    }
+    return ESP_OK;
+}
+
+/* Erase the profile store (called by the console `wifi-forget`). */
+void flasher_net_wifi_profiles_erase(void)
+{
+    s_prof_count = 0;
+    s_prof_active = -1;
+    s_prof_fails = 0;
+    memset(s_profiles, 0, sizeof(s_profiles));
+    nvs_handle_t h;
+    if (nvs_open(WIFI_PROF_NS, NVS_READWRITE, &h) == ESP_OK) {
+        nvs_erase_all(h);
+        nvs_commit(h);
+        nvs_close(h);
+    }
+}
+
+#endif /* CONFIG_FEA_TRANSPORT_WIFI */
+
+#if defined(CONFIG_FEA_TRANSPORT_WIFI)
+/*
  * Wi-Fi / provisioning event handler.  Covers three bases:
  *   - WIFI_EVENT for the already-provisioned path (connect the stored AP).
  *   - IP_EVENT_STA_GOT_IP for the same path (raise the STA transport bit).
@@ -408,26 +722,40 @@ static void wifi_event_handler(void *arg, esp_event_base_t event_base,
                 /* esp_wifi_connect() may race with esp_wifi_start()'s own
                  * auto-connect (stored creds): the STA is already connecting,
                  * so the call returns ESP_ERR_WIFI_CONN.  That is not an error
-                 * — treat it as "already on it" and only abort on a genuinely
-                 * unexpected failure. */
+                 * — treat it as "already on it".  ESP_ERR_WIFI_NOT_STARTED
+                 * means the driver is being torn down (e.g. the console
+                 * `wifi-forget` calls esp_wifi_restore()): skip the reconnect,
+                 * STA_START will fire again when it comes back up.  Only abort
+                 * on a genuinely unexpected failure. */
                 esp_err_t ret = esp_wifi_connect();
-                if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN) {
+                if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN
+                        && ret != ESP_ERR_WIFI_NOT_STARTED) {
                     ESP_ERROR_CHECK(ret);
                 }
             }
         } else if (event_id == WIFI_EVENT_STA_DISCONNECTED) {
             /* (Re)connect on drop / after the manager hands off after prov.
-             * Skip while provisioning: the manager drives reconnect. */
-            if (!s_prov_running) {
+             * Skip while provisioning: the manager drives reconnect.  Also
+             * skip while the console `wifi-scan` paused the loop (the driver
+             * refuses scans while it is perpetually "connecting" — an
+             * unreachable AP would otherwise make wifi-scan impossible). */
+            if (!s_prov_running && !s_scan_pause_reconnect) {
                 esp_err_t ret = esp_wifi_connect();
-                if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN) {
+                if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN
+                        && ret != ESP_ERR_WIFI_NOT_STARTED) {
                     ESP_ERROR_CHECK(ret);
                 }
+                /* Multi-network roaming: count consecutive failed attempts
+                 * against the current AP and rotate to the next stored
+                 * profile when the threshold is reached (no-op with a single
+                 * profile — see wifi_profile_note_disconnect()). */
+                wifi_profile_note_disconnect();
             }
         }
     } else if (event_base == IP_EVENT && event_id == IP_EVENT_STA_GOT_IP) {
         ip_event_got_ip_t *ev = (ip_event_got_ip_t *)event_data;
         ESP_LOGI(TAG, "WiFi STA got IP  " IPSTR, IP2STR(&ev->ip_info.ip));
+        wifi_profile_note_connected();
         xEventGroupSetBits(s_transport_group, TRANSPORT_STA_CONNECTED);
     } else if (event_base == NETWORK_PROV_EVENT) {
         switch (event_id) {
@@ -1184,6 +1512,18 @@ esp_err_t flasher_net_build_devices_json(char *out, size_t cap)
         tc_frag = tc_buf;
     }
 
+    /* Last-detected target flash size (bytes), recorded by the flash worker
+     * after esp_loader_connect() and persisted in NVS.  Omitted while
+     * unknown (no flash job has run since the last NVS erase) — the field is
+     * additive, so old clients ignore it (esp-hil bench feedback §3a). */
+    char fs_buf[32];
+    const char *fs_frag = "";
+    if (id.target_flash_size != 0) {
+        snprintf(fs_buf, sizeof(fs_buf), ",\"flash_size\":%lu",
+                 (unsigned long)id.target_flash_size);
+        fs_frag = fs_buf;
+    }
+
     int n = snprintf(out, cap,
         "[{\"device_id\":\"%s\",\"path\":\"%s\","
         "\"real_path\":\"%s\",\"vid\":\"%s\","
@@ -1191,7 +1531,7 @@ esp_err_t flasher_net_build_devices_json(char *out, size_t cap)
         "\"connected\":true,\"node_id\":\"%s\","
         "\"chip_type\":\"%s\",\"board_model\":\"%s\","
         "\"tags\":[%s],\"aliases\":[%s],\"reserved_by\":\"\","
-        "\"firmware_version\":\"%s\",\"app_date\":\"%s\"%s}]",
+        "\"firmware_version\":\"%s\",\"app_date\":\"%s\"%s%s}]",
         id.device_id,
         id.path,
         id.path,
@@ -1204,7 +1544,8 @@ esp_err_t flasher_net_build_devices_json(char *out, size_t cap)
         alib_frag,
         app->version,
         app->date,
-        tc_frag);
+        tc_frag,
+        fs_frag);
     if (n < 0 || (size_t)n >= cap) {
         return ESP_ERR_INVALID_SIZE;
     }
@@ -1771,7 +2112,22 @@ static volatile bool s_monitor_reset_req; /* client sent {"type":"reset"}  */
 static SemaphoreHandle_t s_monitor_mutex; /* guards s_monitor_active */
 
 /* The monitor's CDC-ACM port (static lifetime, like the flash worker's). */
-static esp32_usb_cdc_acm_port_t s_monitor_port;
+/*
+ * Static initializer: `port.ops` MUST be valid from boot, not only after
+ * monitor_port_open().  The `monitor --reset` path calls monitor_reset_target()
+ * BEFORE monitor_port_open() (reset first, then stream), and
+ * esp_loader_init_serial() dereferences port->ops->init — with a zeroed struct
+ * that is a NULL-ops load access fault (bench panic, 2026-12-30: MEPC in
+ * loader_init_common).  monitor_port_open() re-assigns the same defaults, so
+ * this initializer only guarantees safety before the first open.
+ */
+static esp32_usb_cdc_acm_port_t s_monitor_port = {
+    .port.ops              = &esp32_usb_cdc_acm_ops,
+    .device_vid            = USB_VID_PID_AUTO_DETECT,
+    .device_pid            = USB_VID_PID_AUTO_DETECT,
+    .connection_timeout_ms = 2000,
+    .out_buffer_size       = 4096,
+};
 
 bool flasher_net_monitor_active(void)
 {
@@ -1867,6 +2223,12 @@ static bool monitor_port_open(void)
 static bool monitor_reset_target(void)
 {
     esp_loader_t loader;
+    /* Defensive: never hand a zeroed port to the loader (the static
+     * initializer above makes this unreachable, but a NULL ops here would be
+     * a load access fault inside esp_loader_init_serial). */
+    if (s_monitor_port.port.ops == NULL) {
+        return false;
+    }
     if (esp_loader_init_serial(&loader, &s_monitor_port.port) != ESP_LOADER_SUCCESS) {
         return false;
     }
@@ -2902,6 +3264,9 @@ static void flasher_net_wifi_init(void)
                                                wifi_event_handler, NULL));
     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_STA_GOT_IP,
                                                wifi_event_handler, NULL));
+    /* Multi-network roaming: load the profile store before the first join so
+     * rotation can kick in if the stored AP is unreachable. */
+    wifi_profiles_load();
     ESP_LOGI(TAG, "Wi-Fi stack initialised (STA)");
 }
 #endif /* CONFIG_FEA_TRANSPORT_WIFI */
@@ -3225,5 +3590,236 @@ esp_err_t flasher_net_init(void)
 #else
     ESP_LOGI(TAG, "cluster-comms up (eth + wifi + SoftAP provisioning; HTTP up at boot)");
 #endif
+    return ESP_OK;
+}
+
+/* ═══════════════════════════════════════════════════════════════════════════
+ * UART console backend (components/node_console)
+ *
+ * Small API surface for the interactive console commands that need access to
+ * flasher_net's private state.  See flasher_net.h for the contract.
+ * ═════════════════════════════════════════════════════════════════════════ */
+
+#if defined(CONFIG_FEA_TRANSPORT_WIFI)
+
+esp_err_t flasher_net_console_wifi_status(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    wifi_config_t cfg = {0};
+    esp_err_t ret = esp_wifi_get_config(WIFI_IF_STA, &cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    /* Link state + RSSI (only valid while associated). */
+    wifi_ap_record_t ap;
+    bool linked = (esp_wifi_sta_get_ap_info(&ap) == ESP_OK);
+
+    /* IP of the STA netif (created by flasher_net_wifi_init). */
+    char ip_str[16] = "-";
+    esp_netif_t *sta = esp_netif_get_handle_from_ifkey("WIFI_STA_DEF");
+    if (sta != NULL) {
+        esp_netif_ip_info_t ip;
+        if (esp_netif_get_ip_info(sta, &ip) == ESP_OK && ip.ip.addr != 0) {
+            snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip.ip));
+        }
+    }
+
+    bool provisioned = (cfg.sta.ssid[0] != '\0');
+    int n = snprintf(out, cap,
+                     "configured ssid : %s\n"
+                     "provisioned     : %s\n"
+                     "linked          : %s\n"
+                     "ip              : %s\n",
+                     provisioned ? (const char *)cfg.sta.ssid : "(none)",
+                     provisioned ? "yes" : "no",
+                     linked ? "yes" : "no",
+                     ip_str);
+    if (linked) {
+        n += snprintf(out + n, cap - n, "rssi            : %d dBm\n", ap.rssi);
+    }
+    return (n > 0 && (size_t)n < cap) ? ESP_OK : ESP_ERR_INVALID_SIZE;
+}
+
+esp_err_t flasher_net_console_wifi_scan(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* A scan is refused while the STA is "connecting" (ESP_ERR_WIFI_STATE).
+     * With an unreachable stored AP the auto-reconnect loop keeps the driver
+     * in that state forever (seen on real HW, 2026-12-30), so: when not
+     * linked, pause the reconnect loop, drop the pending connect, scan, then
+     * resume normal operation.  A linked STA may scan directly. */
+    wifi_ap_record_t probe;
+    bool linked = (esp_wifi_sta_get_ap_info(&probe) == ESP_OK);
+    if (!linked) {
+        s_scan_pause_reconnect = true;
+        esp_wifi_disconnect();
+        vTaskDelay(pdMS_TO_TICKS(300));
+    }
+
+    esp_err_t ret = esp_wifi_scan_start(NULL, true);
+    if (ret == ESP_OK) {
+        uint16_t num = 0;
+        ret = esp_wifi_scan_get_ap_num(&num);
+        if (ret == ESP_OK) {
+            if (num == 0) {
+                int n = snprintf(out, cap, "no APs found\n");
+                if (!linked) {
+                    s_scan_pause_reconnect = false;
+                    esp_wifi_connect();
+                }
+                return (n > 0 && (size_t)n < cap) ? ESP_OK : ESP_ERR_INVALID_SIZE;
+            }
+            wifi_ap_record_t *recs = calloc(num, sizeof(*recs));
+            if (recs == NULL) {
+                if (!linked) {
+                    s_scan_pause_reconnect = false;
+                    esp_wifi_connect();
+                }
+                return ESP_ERR_NO_MEM;
+            }
+            uint16_t got = num;
+            ret = esp_wifi_scan_get_ap_records(&got, recs);
+            if (ret == ESP_OK) {
+                size_t used = 0;
+                used += (size_t)snprintf(out + used, cap - used,
+                                         "%-32s  %6s  %s\n", "SSID", "RSSI", "AUTH");
+                for (uint16_t i = 0; i < got && used + 64 < cap; i++) {
+                    used += (size_t)snprintf(out + used, cap - used,
+                                             "%-32s  %6d  %d\n",
+                                             (const char *)recs[i].ssid,
+                                             recs[i].rssi, recs[i].authmode);
+                }
+                free(recs);
+            }
+            if (!linked) {
+                s_scan_pause_reconnect = false;
+                esp_wifi_connect();
+            }
+            return ret;
+        }
+    }
+    if (!linked) {
+        s_scan_pause_reconnect = false;
+        esp_wifi_connect();
+    }
+    return ret;
+}
+
+esp_err_t flasher_net_console_wifi_connect(const char *ssid, const char *pass,
+                                           uint32_t timeout_ms)
+{
+    if (ssid == NULL || ssid[0] == '\0' || s_transport_group == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* The provisioning manager owns the STA while provisioning runs: stop it
+     * first so our set_config/connect are not fought over.  NETWORK_PROV_END
+     * (fired by the manager) also clears s_prov_running via the event
+     * handler; set it here too so the STA_START/DISCONNECTED auto-reconnect
+     * path does not race us with the OLD credentials. */
+    if (s_prov_running) {
+        ESP_LOGW(TAG, "console: stopping provisioning to join '%s' manually", ssid);
+        network_prov_mgr_stop_provisioning();
+        s_prov_running = false;
+    }
+
+    wifi_config_t cfg = {0};
+    strlcpy((char *)cfg.sta.ssid, ssid, sizeof(cfg.sta.ssid));
+    if (pass != NULL) {
+        strlcpy((char *)cfg.sta.password, pass, sizeof(cfg.sta.password));
+    }
+
+    esp_err_t ret = esp_wifi_set_mode(WIFI_MODE_STA);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    /* esp_wifi_set_config persists the credentials to NVS (the driver's own
+     * storage), so a reboot joins this AP exactly like a phone-provisioned
+     * credential — network_prov_mgr_is_wifi_provisioned() sees it. */
+    ret = esp_wifi_set_config(WIFI_IF_STA, &cfg);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+
+    /* Wait for the IP the event handler raises on IP_EVENT_STA_GOT_IP. */
+    xEventGroupClearBits(s_transport_group, TRANSPORT_STA_CONNECTED);
+    ret = esp_wifi_connect();
+    if (ret != ESP_OK && ret != ESP_ERR_WIFI_CONN) {
+        return ret;
+    }
+
+    EventBits_t bits = xEventGroupWaitBits(s_transport_group,
+                                           TRANSPORT_STA_CONNECTED,
+                                           pdTRUE, pdFALSE,
+                                           pdMS_TO_TICKS(timeout_ms));
+    if (!(bits & TRANSPORT_STA_CONNECTED)) {
+        return ESP_ERR_TIMEOUT;
+    }
+    ESP_LOGI(TAG, "console: joined '%s'", ssid);
+    return ESP_OK;
+}
+
+esp_err_t flasher_net_console_wifi_forget(void)
+{
+    /* esp_wifi_restore() resets the Wi-Fi stack's persisted settings: the
+     * driver's NVS credential store goes back to factory defaults, so the
+     * next boot finds the board unprovisioned (SoftAP/BLE provisioning
+     * mode).  Reboot so the transport-selection task re-runs its decision.
+     * The multi-network profile store is erased too — `wifi-forget` means
+     * "back to factory Wi-Fi state", not "keep the roaming list". */
+    flasher_net_wifi_profiles_erase();
+    esp_err_t ret = esp_wifi_restore();
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    ESP_LOGW(TAG, "console: Wi-Fi credentials erased; rebooting into provisioning mode");
+    esp_restart();
+    /* not reached */
+    return ESP_OK;
+}
+
+#endif /* CONFIG_FEA_TRANSPORT_WIFI */
+
+esp_err_t flasher_net_console_node_info(char *out, size_t cap)
+{
+    if (out == NULL || cap == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    /* The same identity JSON the cluster sees on GET /api/v1/devices. */
+    esp_err_t ret = flasher_net_build_devices_json(out, cap);
+    if (ret != ESP_OK) {
+        return ret;
+    }
+    size_t used = strlen(out);
+
+    /* Live IP info of both netifs, so the operator sees which transport is
+     * actually up (ethernet boards: ETH_DEF; Wi-Fi boards: WIFI_STA_DEF). */
+    struct { const char *key; const char *ifkey; } ifaces[] = {
+        { "eth",  "ETH_DEF"     },
+        { "wifi", "WIFI_STA_DEF" },
+    };
+    for (size_t i = 0; i < sizeof(ifaces) / sizeof(ifaces[0]); i++) {
+        if (used + 48 >= cap) {
+            break;
+        }
+        esp_netif_t *netif = esp_netif_get_handle_from_ifkey(ifaces[i].ifkey);
+        char ip_str[24] = "no link";
+        if (netif != NULL) {
+            esp_netif_ip_info_t ip;
+            if (esp_netif_get_ip_info(netif, &ip) == ESP_OK && ip.ip.addr != 0) {
+                snprintf(ip_str, sizeof(ip_str), IPSTR, IP2STR(&ip.ip));
+            }
+        }
+        used += (size_t)snprintf(out + used, cap - used,
+                                 "\n%s: %s\n", ifaces[i].key, ip_str);
+    }
     return ESP_OK;
 }

@@ -1,0 +1,54 @@
+menu "espbrew-node UART console"
+
+config FEA_UART_CONSOLE
+	bool "Interactive UART console (esp_console REPL)"
+	default y
+	help
+	  Bring up a router-style interactive command shell on the board's
+	  console UART (the port ESP-IDF logs to, 115200 8N1).  The shell is
+	  built on the ESP-IDF `console` component (linenoise + argtable3):
+	  type `help` for the command list, TAB completes command names, the
+	  arrow keys walk the command history.
+
+	  Command set (v2):
+	    node-info            identity + firmware version + live IPs
+	    wifi-status          configured SSID / IP / RSSI (Wi-Fi boards only)
+	    wifi-scan            list access points          (Wi-Fi boards only)
+	    wifi-connect <ssid> [pass] [--timeout N]         (Wi-Fi boards only)
+	    wifi-add <ssid> [pass]   store a network profile (roaming list)
+	                             (Wi-Fi boards only)
+	    wifi-list            list stored Wi-Fi profiles  (Wi-Fi boards only)
+	    wifi-select <n>      join the network of profile N (Wi-Fi boards only)
+	    wifi-del <n>         delete stored profile N     (Wi-Fi boards only)
+	    wifi-forget          erase Wi-Fi creds + profiles + reboot
+	                                                     (Wi-Fi boards only)
+	    nvs-list|get|set|erase   inspect/edit NVS namespaces
+	    log-level <tag> <level>  change esp_log verbosity at runtime
+	    factory-reset --force   wipe all NVS and reboot
+	    reboot               restart the node
+
+	  The `help` command prints a compact two-column table (one line per
+	  command, <= 80 columns) that replaces the built-in verbose listing.
+
+	  Multi-network roaming: the node keeps up to 8 Wi-Fi profiles in NVS
+	  (namespace "wifi_profs").  After 3 consecutive failed joins it rotates
+	  to the next stored profile automatically, so a node that roams between
+	  locations (home <-> lab) finds a reachable AP without re-provisioning.
+	  `wifi-forget` erases the profile store too.
+
+	  The `wifi` commands are registered only when CONFIG_FEA_TRANSPORT_WIFI
+	  is set (the ESP32-P4 boards have no Wi-Fi radio); every other command
+	  is available on every board, so even Ethernet-only nodes get a local
+	  service interface.
+
+	  The existing phone-app provisioning (SoftAP / BLE network_provisioning
+	  transports) is NOT affected: this console is an additional, parallel
+	  way to configure the board.  `wifi connect` stores credentials through
+	  the same Wi-Fi driver NVS store the provisioning manager uses, and
+	  `wifi forget` returns the board to provisioning mode.
+
+	  Note: while the console is enabled the per-second "alive" heartbeat
+	  on the UART is suppressed (it would garble the prompt); the prompt
+	  itself is the liveness indicator.
+
+endmenu

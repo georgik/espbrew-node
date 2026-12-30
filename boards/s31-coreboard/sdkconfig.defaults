@@ -28,3 +28,9 @@ CONFIG_SERIAL_FLASHER_PORT_USB_CDC_ACM=y
 CONFIG_FEA_TRANSPORT_ETH=y
 CONFIG_FEA_TRANSPORT_WIFI=y
 CONFIG_FEA_ETH_INTERFACE_RGMII=y
+
+# Interactive UART console (components/node_console, CONFIG_FEA_UART_CONSOLE=y
+# by default): the console component wants the secondary console OFF — a
+# secondary (USB-Serial-JTAG) console is output-only and would desync from
+# the REPL's stdin on UART0.
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y

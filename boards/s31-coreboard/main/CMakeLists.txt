@@ -5,5 +5,5 @@
 # drivers are dropped by the linker's garbage collection.
 idf_component_register(
     SRCS "main.c"
-    REQUIRES "flasher_net" "esp-serial-flasher" "led_state" "nvs_flash" "camera_server"
+    REQUIRES "flasher_net" "esp-serial-flasher" "led_state" "nvs_flash" "camera_server" "node_console"
 )

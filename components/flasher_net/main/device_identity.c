@@ -42,6 +42,7 @@ static const char *TAG = "device_identity";
 #define DEV_ID_NVS_K_BOARD     "board"
 #define DEV_ID_NVS_K_TAGS      "tags"       /* stored as a JSON array string  */
 #define DEV_ID_NVS_K_ALIASES   "aliases"    /* stored as a JSON array string   */
+#define DEV_ID_NVS_K_TGT_FLASH "tgt_flash"  /* u32: last-detected target flash size */
 
 /* The single source of truth. */
 static device_identity_t s_identity;
@@ -313,6 +314,12 @@ esp_err_t device_identity_init(void)
         free(tags_buf);
         free(alib_buf);
 
+        /* Last-detected target flash size (0 = never detected). */
+        uint32_t tfs = 0;
+        if (nvs_get_u32(handle, DEV_ID_NVS_K_TGT_FLASH, &tfs) == ESP_OK) {
+            s_identity.target_flash_size = tfs;
+        }
+
         nvs_close(handle);
     } else {
         ESP_LOGV(TAG, "no persisted identity (nvs open 0x%X); using Kconfig defaults", (unsigned)err);
@@ -339,6 +346,27 @@ void device_identity_get(device_identity_t *out)
 const char *device_identity_path(void)
 {
     return s_path_static;
+}
+
+esp_err_t device_identity_set_target_flash_size(uint32_t size)
+{
+    if (s_identity_mutex == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    if (xSemaphoreTake(s_identity_mutex, pdMS_TO_TICKS(1000)) != pdTRUE) {
+        return ESP_ERR_TIMEOUT;
+    }
+    esp_err_t ret = ESP_OK;
+    if (size != 0 && size != s_identity.target_flash_size) {
+        s_identity.target_flash_size = size;
+        ret = device_identity_persist();   /* caller-holds-mutex contract */
+        if (ret == ESP_OK) {
+            ESP_LOGI(TAG, "target flash size recorded: %lu bytes",
+                     (unsigned long)size);
+        }
+    }
+    xSemaphoreGive(s_identity_mutex);
+    return ret;
 }
 
 esp_err_t device_identity_persist(void)
@@ -387,6 +415,7 @@ esp_err_t device_identity_persist(void)
     nvs_set_str(handle, DEV_ID_NVS_K_BOARD,    s_identity.board_model);
     nvs_set_str(handle, DEV_ID_NVS_K_TAGS,     tags_buf);
     nvs_set_str(handle, DEV_ID_NVS_K_ALIASES,  alib_buf);
+    nvs_set_u32(handle, DEV_ID_NVS_K_TGT_FLASH, s_identity.target_flash_size);
     err = nvs_commit(handle);
     nvs_close(handle);
 

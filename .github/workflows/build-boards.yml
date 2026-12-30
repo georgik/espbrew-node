@@ -94,7 +94,7 @@ jobs:
           ls -la dist/${{ matrix.board }}/
 
       - name: Upload ${{ matrix.board }} images
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         with:
           name: espbrew-node-${{ matrix.board }}
           path: dist/${{ matrix.board }}/
@@ -144,7 +144,7 @@ jobs:
             --timeout 600 --boot-timeout 240
 
       - name: Upload logs
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@v6
         if: always()
         with:
           name: emu-tests-${{ matrix.board }}

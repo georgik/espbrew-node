@@ -16,6 +16,8 @@
 #include "esp_http_server.h"
 #include "esp_ota_ops.h"
 #include "esp_app_desc.h"
+#include "esp_system.h"      /* esp_reset_reason(): crash-loop visibility */
+#include "esp_timer.h"       /* esp_timer_get_time(): uptime_s */
 
 #include "flasher_net.h"
 #include "system_update.h"
@@ -139,7 +141,35 @@ static esp_err_t su_handler_upload(httpd_req_t *r)
 }
 
 /* GET /system/api/v1/system/status — monitoring: running app version, active
- * partition, next OTA slot, rollback state. */
+ * partition, next OTA slot, rollback state, uptime + last reset reason.
+ *
+ * uptime_s + last_reset_reason make a crash loop visible over HTTP: after a
+ * panic the node reboots, esp_reset_reason() reports ESP_RST_PANIC (or the
+ * watchdog variant) for that boot, and uptime_s shows how recently it
+ * happened — an operator watching only the API can tell "rebooted 30 s ago"
+ * from "up for days" without the UART cable (bench feedback 2026-12-30 §2). */
+static const char *su_reset_reason_name(esp_reset_reason_t r)
+{
+    switch (r) {
+    case ESP_RST_POWERON:  return "poweron";
+    case ESP_RST_EXT:      return "ext";
+    case ESP_RST_SW:       return "sw";
+    case ESP_RST_PANIC:    return "panic";
+    case ESP_RST_INT_WDT:  return "int_wdt";
+    case ESP_RST_TASK_WDT: return "task_wdt";
+    case ESP_RST_WDT:      return "wdt";
+    case ESP_RST_DEEPSLEEP:return "deep_sleep";
+    case ESP_RST_BROWNOUT: return "brownout";
+    case ESP_RST_SDIO:     return "sdio";
+    case ESP_RST_USB:      return "usb";
+    case ESP_RST_JTAG:     return "jtag";
+    case ESP_RST_EFUSE:    return "efuse";
+    case ESP_RST_PWR_GLITCH: return "pwr_glitch";
+    case ESP_RST_CPU_LOCKUP: return "cpu_lockup";
+    default:               return "unknown";
+    }
+}
+
 static esp_err_t su_handler_status(httpd_req_t *r)
 {
     const esp_app_desc_t *app = esp_app_get_description();
@@ -161,11 +191,12 @@ static esp_err_t su_handler_status(httpd_req_t *r)
         }
     }
 
-    char json[512];
+    char json[640];
     int n = snprintf(json, sizeof(json),
         "{\"firmware_version\":\"%s\",\"app_date\":\"%s\",\"idf_version\":\"%s\","
         "\"active_partition\":\"%s\",\"next_partition\":\"%s\","
-        "\"ota_state\":\"%s\",\"job_status\":\"%s\",\"job_progress\":%u}",
+        "\"ota_state\":\"%s\",\"job_status\":\"%s\",\"job_progress\":%u,"
+        "\"uptime_s\":%llu,\"last_reset_reason\":\"%s\"}",
         app->version, app->date, app->idf_ver,
         running ? running->label : "?",
         next ? next->label : "none",
@@ -175,7 +206,9 @@ static esp_err_t su_handler_status(httpd_req_t *r)
         s_su_status == SU_REBOOTING ? "rebooting" :
         s_su_status == SU_DONE ? "done" :
         s_su_status == SU_FAILED ? "failed" : "idle",
-        (unsigned)s_su_progress);
+        (unsigned)s_su_progress,
+        (unsigned long long)(esp_timer_get_time() / 1000000),
+        su_reset_reason_name(esp_reset_reason()));
     if (n < 0 || (size_t)n >= sizeof(json)) {
         return httpd_resp_send_err(r, HTTPD_500_INTERNAL_SERVER_ERROR,
                                    "status json too long");

@@ -97,12 +97,32 @@ radio (ESP32-P4) compile the whole Wi-Fi/provisioning stack out.
 export ESPBREW_CLUSTER=http://<node-ip>
 espbrew flash --cluster http://<node-ip>          # flash a board on the USB host port
 espbrew target reset --cluster http://<node-ip>   # restart the attached target
-espbrew flash --cluster http://<node-ip>/system   # self-update the node itself
+espbrew flash --cluster http://<node-ip>/system   # self-update the node (SINGLE app image, not a merged bin)
 espbrew monitor --cluster http://<node-ip> --reset --duration 15   # stream the target console
 ```
 
 Note: the `--cluster` URL must NOT have a trailing slash (the client builds
-`<base>/api/v1/...` and a double slash 404s).
+`<base>/api/v1/...` and a double slash 404s). The `/system` self-update endpoint
+accepts a **single app image** (`boards/<b>/build/espbrew_node_<b>.bin`) — a merged
+flash image is classified "non-app" and silently no-op'd.
+
+### UART console
+
+Every board also runs an interactive router-style console on its console UART
+(`CONFIG_FEA_UART_CONSOLE=y`; connect with `picocom -b 115200 <port>`, exit
+`Ctrl-A Ctrl-X`): `help` (compact two-column listing), `node-info`,
+`wifi-status/scan/connect/forget` + multi-network roaming profiles
+(`wifi-add/list/select/del`, auto-rotation after repeated failed joins),
+`nvs-list/get/set/erase`, `log-level`, `factory-reset --force`, `reboot`.
+It complements the phone-app provisioning (SoftAP/BLE) — both write the same
+credential store. Details: `wiki/uart-console.md`.
+
+### Node status API
+
+`GET /system/api/v1/system/status` reports firmware version, partitions, OTA
+state, job state, plus `uptime_s` and `last_reset_reason` — a panic reboot
+shows `last_reset_reason: "panic"`, so crash loops are visible over HTTP
+without the UART cable.
 
 ### Remote monitor
 
@@ -169,8 +189,9 @@ does not model the USB host path, so target flashing stays hardware-only.
 The Unit PoE-P4 board is likewise hardware-only for now: its boards ship
 ESP32-P4 rev v1.x silicon and esp-emu's embedded P4 ROM refuses rev<3.0
 images; re-add it to the battery once M5Stack ships rev>=3.0 silicon.
-CI (`.github/workflows/emu-tests.yml`) runs the battery for every board on
-every push, modelled on esp-emulator's own release-smoke workflow.
+CI (`.github/workflows/build-boards.yml`, `emu-tests` job with `needs: build`)
+runs the battery for every board after the build matrix is green, modelled on
+esp-emulator's own release-smoke workflow.
 
 ## License
 

@@ -29,6 +29,7 @@
 #include "esp_err.h"
 #include <stdbool.h>
 #include <stddef.h>
+#include <stdint.h>
 
 /* Bounded identity strings.  Matches the CONFIG_ESPBREW_* defaults in
  * Kconfig.projbuild (all well under 64 chars). */
@@ -51,6 +52,12 @@ typedef struct {
     int  alias_count;
     char tags[DEV_TAGS_MAX][DEV_TAG_MAX];
     int  tag_count;
+    /* Target flash size in bytes as last detected by the flash worker's
+     * esp_loader_connect() (0 = never detected / unknown).  Persisted to NVS
+     * so the last known size survives reboots; advertised as "flash_size" in
+     * GET /api/v1/devices (esp-hil bench feedback §3a — lets the client
+     * generate a correctly-sized partition table). */
+    uint32_t target_flash_size;
 } device_identity_t;
 
 /*
@@ -95,3 +102,13 @@ esp_err_t device_identity_update_from_json(const uint8_t *body, size_t len);
  * honoured.
  */
 const char *device_identity_path(void);
+
+/*
+ * Record the target flash size detected by the flash worker (bytes; 0 =
+ * unknown).  Persisted to NVS (namespace espbrew_dev, key "tgt_flash") so the
+ * last known size survives reboots.  Only writes NVS when the value changed
+ * (flash-wear friendly).  Called from the boards' flash worker right after a
+ * successful esp_loader_connect(); advertised as "flash_size" in
+ * GET /api/v1/devices.
+ */
+esp_err_t device_identity_set_target_flash_size(uint32_t size);

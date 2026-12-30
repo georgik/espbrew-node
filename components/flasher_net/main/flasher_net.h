@@ -148,6 +148,82 @@ esp_err_t flasher_net_ws_send_text(httpd_handle_t hd, int fd, const char *json);
 void flasher_net_ws_close(httpd_handle_t hd, int fd);
 
 /*
+ * Backend for the interactive UART console (components/node_console).
+ *
+ * The node_console component registers router-style commands (`help`,
+ * `wifi ...`, `node info`, `nvs ...`, ...) on an esp_console REPL over the
+ * board's console UART.  The command handlers live in node_console.c; the
+ * operations that need flasher_net's private state (transport-selection
+ * task, provisioning manager, device identity) are implemented here and
+ * exposed through this small API.
+ *
+ * The Wi-Fi commands are compiled out on boards without a Wi-Fi radio
+ * (CONFIG_FEA_TRANSPORT_WIFI=n, e.g. the ESP32-P4 boards): they then return
+ * ESP_ERR_NOT_SUPPORTED instead of being registered.
+ */
+
+/**
+ * @brief Human-readable Wi-Fi station status (SSID, IP, RSSI, link state).
+ *
+ * Read-only; safe to call at any time.  Returns ESP_ERR_NOT_SUPPORTED when
+ * the board has no Wi-Fi radio.
+ */
+esp_err_t flasher_net_console_wifi_status(char *out, size_t cap);
+
+/**
+ * @brief Blocking Wi-Fi scan; formats the found APs into `out`.
+ *
+ * Returns ESP_ERR_NOT_SUPPORTED without a Wi-Fi radio, or the underlying
+ * esp_wifi error when the scan cannot run (e.g. Wi-Fi not started yet).
+ */
+esp_err_t flasher_net_console_wifi_scan(char *out, size_t cap);
+
+/**
+ * @brief Join `ssid` with `pass` (NULL/empty = open network) and wait for an IP.
+ *
+ * Coordinates with the transport-selection task: if SoftAP/BLE provisioning
+ * is currently running it is stopped first (the manager owns the STA), then
+ * the credentials are set through esp_wifi_set_config() — which the Wi-Fi
+ * driver persists to NVS, so the join survives a reboot exactly like a
+ * phone-app-provisioned credential — and the connect is awaited up to
+ * `timeout_ms`.  On success the TRANSPORT_STA_CONNECTED bit is raised and
+ * transport_up() runs as usual.
+ */
+esp_err_t flasher_net_console_wifi_connect(const char *ssid, const char *pass,
+                                           uint32_t timeout_ms);
+
+/**
+ * @brief Erase the persisted Wi-Fi credentials (esp_wifi_restore) and reboot.
+ *
+ * After the reboot the board finds itself unprovisioned and enters the
+ * SoftAP/BLE provisioning mode again.  Does not return.
+ */
+esp_err_t flasher_net_console_wifi_forget(void);
+
+/**
+ * @brief Multi-network Wi-Fi profile store (roaming between locations).
+ *
+ * Up to WIFI_PROF_MAX (8) SSID/password pairs persisted in the NVS namespace
+ * "wifi_profs".  After 3 consecutive failed joins the node rotates to the
+ * next stored profile automatically, so a node that roams between locations
+ * finds a reachable AP without re-provisioning.  `wifi-forget` erases the
+ * store too.
+ */
+esp_err_t flasher_net_console_wifi_profile_add(const char *ssid, const char *pass);
+esp_err_t flasher_net_console_wifi_profile_del(int idx);
+esp_err_t flasher_net_console_wifi_profile_select(int idx);
+esp_err_t flasher_net_console_wifi_profiles_list(char *out, size_t cap);
+void flasher_net_wifi_profiles_erase(void);
+
+/**
+ * @brief Node identity + firmware version + current IP addresses.
+ *
+ * Reuses flasher_net_build_devices_json() and appends the live IP info of
+ * both netifs, so the console shows the same identity the cluster sees.
+ */
+esp_err_t flasher_net_console_node_info(char *out, size_t cap);
+
+/*
  * espbrew cluster flash API.
  *
  * The standalone flasher is normally driven by the `espbrew` Go client over the

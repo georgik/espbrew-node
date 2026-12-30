@@ -342,6 +342,23 @@ test_prov_mode() {
         || { echo "provisioning mode never entered"; return 1; }
 }
 
+# UART console (components/node_console): the --inject sequence typed into the
+# console during boot must have produced the expected outputs.  Runs on every
+# board — the console is transport-independent (Wi-Fi boards additionally get
+# the wifi-* commands; those are covered by the scripted esp-emu run, not here).
+test_console() {
+    grep -q "UART console up" "$EMU_LOG" \
+        || { echo "console never came up"; return 1; }
+    grep -q "node-info" "$EMU_LOG" \
+        || { echo "help output did not list node-info"; return 1; }
+    grep -q '"firmware_version"' "$EMU_LOG" \
+        || { echo "node-info produced no device JSON"; return 1; }
+    grep -q "ok: storage/emu-test" "$EMU_LOG" \
+        || { echo "nvs-set storage emu-test failed"; return 1; }
+    grep -q "emu-test = hello" "$EMU_LOG" \
+        || { echo "nvs-get storage emu-test failed"; return 1; }
+}
+
 # ── board driver ───────────────────────────────────────────────────────────
 
 run_board() {
@@ -407,6 +424,17 @@ run_board() {
     local emu_args=(--chip "$chip" --firmware "$merged" --net "$net" --timeout "${TIMEOUT}s")
     [[ -f "$BUILD_DIR/$APP_BASE.elf" ]] && emu_args+=(--elf "$BUILD_DIR/$APP_BASE.elf")
 
+    # Console battery (components/node_console): type a fixed command sequence
+    # into the UART console.  Each --inject fires once, paired positionally
+    # with the --inject-on trigger string in the UART TX stream.  The sequence
+    # is board-independent: help -> node-info -> nvs-set -> nvs-get.
+    emu_args+=(
+        --inject-on "UART console up"   --inject "help\n"
+        --inject-on "nvs-erase"         --inject "node-info\n"
+        --inject-on "firmware_version"  --inject "nvs-set storage emu-test hello\n"
+        --inject-on "emu-test = hello"  --inject "nvs-get storage emu-test\n"
+    )
+
     "$EMU" "${emu_args[@]}" >> "$EMU_LOG" 2>&1 &
     local emu_pid=$!
     trap 'kill "$emu_pid" 2>/dev/null || true' RETURN
@@ -426,6 +454,7 @@ run_board() {
     PASS=0; FAIL=0; SKIP=0
     run_test boot_banner      test_boot_banner
     run_test http_server_up   test_http_server_up
+    run_test console          test_console
 
     if [[ "$transport" == eth ]]; then
         wait_http 90 || echo "  note: /api/v1/devices not reachable (Ethernet link up?)"

@@ -1,5 +1,8 @@
 # ESP-IDF build output
 boards/*/build/
+out-emu/
+*.bin
+.component_hash
 
 # Generated config (regenerated from each board's sdkconfig.defaults)
 boards/*/sdkconfig
@@ -14,5 +17,36 @@ core.*
 *.swp
 *.tmp
 .DS_Store
+.idea/
 
 managed_components/
+
+repos/
+wiki/
+
+
+# Termporal component ignore before merging to upstream
+components/esp-serial-flasher/examples
+components/esp-serial-flasher/test
+components/esp-serial-flasher/zephyr
+components/esp-serial-flasher/.git*
+components/esp-serial-flasher/port/stm32_port.*
+components/esp-serial-flasher/port/zephyr_port.*
+components/esp-serial-flasher/port/linux*
+components/esp-serial-flasher/port/pi_pico_port.*
+components/esp-serial-flasher/.*
+components/esp-serial-flasher/docs
+components/esp-serial-flasher/astyle_config
+components/esp-serial-flasher/CHANGELOG.md
+components/esp-serial-flasher/CONTRIBUTING.md
+components/esp-serial-flasher/LICENSE
+components/esp-serial-flasher/tools
+components/esp-serial-flasher/cmake/gen_stub_sources.py
+components/esp-serial-flasher/src/stubs/esp_stub_esp8266.c
+components/esp-serial-flasher/pytest.ini
+components/esp-serial-flasher/README.md
+
+components/usb_host_cdc_acm/CHANGELOG.md
+components/usb_host_cdc_acm/CHECKSUMS.json
+components/usb_host_cdc_acm/LICENSE
+components/usb_host_cdc_acm/README.md

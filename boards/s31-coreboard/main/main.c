@@ -35,9 +35,11 @@
 #include "usb/cdc_acm_host.h"
 
 #include "flasher_net.h"
+#include "device_identity.h"  /* target flash size recording (GET /api/v1/devices) */
 #include "system_update.h"  /* /system self firmware update (OTA) API */
 
 #include "led_state.h"   /* onboard WS2812 status LED (GPIO60) */
+#include "node_console.h"  /* interactive UART console (CONFIG_FEA_UART_CONSOLE) */
 
 #if CONFIG_FEA_CAMERA
 #include "camera_server.h" /* on-board DVP camera (Korvo only, feature-gated) */
@@ -77,8 +79,22 @@ static void dhcp_ready(void)
  * it is running firmware or sitting in download-mode ROM).  0 devices (or a
  * failed query) means no target — e.g. the USB cable is unplugged.
  */
+/*
+ * The USB host stack is installed in app_main AFTER flasher_net_init() (which
+ * starts the HTTP server) and node_console_start().  The USB host library's
+ * address-list API dereferences its internal object WITHOUT a NULL check, so
+ * calling it before usb_host_install() completes panics (Load access fault —
+ * esp-emu caught this via the console `node-info` command, 2026-12-30).  This
+ * flag gates the /api/v1/devices and console target_connected probe until the
+ * stack is up; until then the node simply reports "no target".
+ */
+static volatile bool s_usb_host_ready = false;
+
 static bool target_detect_hook(void)
 {
+    if (!s_usb_host_ready) {
+        return false;   /* USB host stack not installed yet */
+    }
     uint8_t addrs[8];
     int num = 0;
     if (usb_host_device_addr_list_fill((int)(sizeof(addrs) / sizeof(addrs[0])),
@@ -111,7 +127,12 @@ static void usb_lib_task(void *arg)
     }
 }
 
-/* ─── heartbeat: proves the board is still alive on the UART ──────────────── */
+/* ─── heartbeat: proves the board is still alive on the UART ────────────────
+ *
+ * Suppressed while the interactive UART console is enabled (CONFIG_FEA_UART_
+ * CONSOLE): the per-second tick would garble the console prompt, and the
+ * prompt itself is the liveness indicator. */
+#if !CONFIG_FEA_UART_CONSOLE
 
 static void heartbeat_task(void *arg)
 {
@@ -131,6 +152,8 @@ static void heartbeat_task(void *arg)
         }
     }
 }
+
+#endif /* !CONFIG_FEA_UART_CONSOLE */
 
 /* ─── helpers ──────────────────────────────────────────────────────────── */
 
@@ -453,6 +476,17 @@ static void flash_worker(void *arg)
                                               job.erase, job.file_id);
         if (err == ESP_LOADER_SUCCESS) {
             ESP_LOGI(FW_TAG, "flash complete");
+            /* Record the target flash size so GET /api/v1/devices can
+             * advertise it (client-side partition-table generation — esp-hil
+             * bench feedback §3a).  The size is only known AFTER the flash
+             * operation: esp_loader_connect() resets _target_flash_size to 0
+             * (esp_loader.c:343) and detection happens in init_flash_params()
+             * (esp_loader.c:586) during the first write — see
+             * wiki/flash-size-never-advertised.md.  Persisted to NVS; the
+             * setter skips the write when the value is unchanged. */
+            if (loader._target_flash_size != 0) {
+                device_identity_set_target_flash_size(loader._target_flash_size);
+            }
         } else {
             ESP_LOGE(FW_TAG, "flash failed: %s", err_str(err));
             led_state_set(LED_STATE_ERROR);   /* error: pulsing red */
@@ -500,6 +534,14 @@ void app_main(void)
     ESP_LOGI(TAG, "initialising cluster-comms (Ethernet + Wi-Fi + HTTP relay)");
     ESP_ERROR_CHECK(flasher_net_init());
 
+    /* Interactive UART console (router-style CLI, CONFIG_FEA_UART_CONSOLE):
+     * served on the board's console UART so the board can be configured
+     * locally (Wi-Fi credentials, NVS identity, log level, factory reset)
+     * without the phone app or the cluster.  Non-fatal: the node keeps
+     * running even if the console fails to come up. */
+    ESP_LOGI(TAG, "starting UART console");
+    ESP_ERROR_CHECK_WITHOUT_ABORT(node_console_start());
+
     /* Board self firmware update: register the /system-prefixed espbrew API
      * (OTA path) on the server flasher_net_init() just started.  Non-fatal:
      * the relay keeps working even if registration fails. */
@@ -522,6 +564,9 @@ void app_main(void)
         .intr_flags = ESP_INTR_FLAG_LEVEL1,
     };
     ESP_ERROR_CHECK(usb_host_install(&host_config));
+    /* USB host stack up: target_detect_hook() may query the device list now
+     * (see the s_usb_host_ready note above). */
+    s_usb_host_ready = true;
 
     if (pdTRUE != xTaskCreate(usb_lib_task, "usb_lib", 4096,
                               xTaskGetCurrentTaskHandle(), 20, NULL)) {
@@ -529,12 +574,14 @@ void app_main(void)
         return;
     }
 
+#if !CONFIG_FEA_UART_CONSOLE
     /* Heartbeat task: proves the board is alive on the UART. */
     if (pdTRUE != xTaskCreate(heartbeat_task, "hb", 2048,
                               xTaskGetCurrentTaskHandle(), 10, NULL)) {
         ESP_LOGE(TAG, "failed to create heartbeat task");
         return;
     }
+#endif /* !CONFIG_FEA_UART_CONSOLE */
 
     ESP_LOGI(TAG, "installing CDC-ACM host driver");
     ESP_ERROR_CHECK(cdc_acm_host_install(NULL));

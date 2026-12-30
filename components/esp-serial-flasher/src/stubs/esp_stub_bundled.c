@@ -12,8 +12,8 @@ static const esp_stub_t *bundled_provider(esp_loader_t *loader, target_chip_t ch
     (void)ctx;
 
     switch (chip) {
-    case ESP8266_CHIP:
-        return &esp_stub_esp8266;
+    // ESP8266_CHIP intentionally has no bundled stub — espbrew-node does not
+    // support ESP8266; it falls through to the NULL default below.
     case ESP32_CHIP:
         return &esp_stub_esp32;
     case ESP32S2_CHIP:

@@ -54,3 +54,9 @@ CONFIG_ESPBREW_DEVICE_CHIP="esp32c3"
 CONFIG_ESPBREW_DEVICE_BOARD="ESP32-C3"
 CONFIG_ESPBREW_DEVICE_VID="0x303a"
 CONFIG_ESPBREW_DEVICE_PID="0x1001"
+
+# Interactive UART console (components/node_console, CONFIG_FEA_UART_CONSOLE=y
+# by default): the console component wants the secondary console OFF — a
+# secondary (USB-Serial-JTAG) console is output-only and would desync from
+# the REPL's stdin on UART0.
+CONFIG_ESP_CONSOLE_SECONDARY_NONE=y

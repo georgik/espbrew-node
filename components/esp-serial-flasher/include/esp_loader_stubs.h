@@ -12,7 +12,6 @@ extern "C" {
 #endif
 
 /** @brief Bundled per-chip flasher stubs. */
-extern const esp_stub_t esp_stub_esp8266;
 extern const esp_stub_t esp_stub_esp32;
 extern const esp_stub_t esp_stub_esp32s2;
 extern const esp_stub_t esp_stub_esp32c3;
